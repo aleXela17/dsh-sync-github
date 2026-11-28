@@ -42,6 +42,13 @@ const { join, relative, resolve, sep } = require('node:path')
 const { homedir, hostname } = require('node:os')
 const { createWebdavClient } = require('./webdav.js')
 const { localMirrorSwap } = require('./backup.js')
+// fork: структурное слияние манифестов (см. manifest-merge.js) — переносимая часть
+// package.json сливается между машинами, машинно-локальные link:/file:/абсолютные
+// зависимости остаются на своей машине.
+const {
+  isManifestPath, isInstallTrigger, hasStructuralMerge,
+  profileOfManifest, mergeManifestBuffers,
+} = require('./manifest-merge.js')
 // settings 服务要求 schemastery schema（可调用 + toJSON；zod 不兼容，register 会抛错被吞）。
 // 宿主沙箱内解析打包依赖可能抛 ERR_INTERNAL_ASSERTION（.pnpm 软链），因此按候选次序
 // 找一个真正可用的副本：插件自身依赖 → dsh 全局安装 → 宿主进程里已加载的副本 →
@@ -759,17 +766,26 @@ function syncSpec(eff, roots = defaultRoots(), instanceId = 'instance') {
     // 整文件同步、不脱敏——前提是私仓校验通过
     sources: [{ from: roots.settingsFile, to: settingsStrategy === 'backup' ? backup('settings/settings.yaml') : 'settings/settings.yaml', file: true }],
   })
-  if (eff.syncPlugins) groups.push({
-    name: 'plugins', strategy: pluginsStrategy,
-    sources: [{
-      from: roots.profiles, to: pluginsStrategy === 'backup' ? backup('plugins') : 'plugins',
-      // 只存声明：package.json / patch / 锁文件。node_modules 按机重装，
-      // .dsh-market 是市场缓存，cordis.yml 是 loader 产物（可重建）
-      includeFiles: new Set(['package.json', 'cordis.patch.yml', 'pnpm-lock.yaml', 'pnpm-workspace.yaml']),
-      excludeDirs: new Set(['node_modules', '.dsh-market']),
-      excludeNames: new Set(['cordis.yml']),
-    }],
-  })
+  if (eff.syncPlugins) {
+    // fork: 'union' 是真正的并集 —— 清单文件（package.json / patch / workspace）
+    // 也参与回拉，否则两台机器永远不会在设置和 bundle 列表上收敛（这是上游的
+    // 行为：本地已有的清单文件被整组跳过）。锁文件在并集模式下干脆不同步：它是
+    // 机器生成物，package.json 合并后由安装步骤重新生成（installPending）。
+    const mergeManifests = pluginsStrategy === 'union'
+    const includeFiles = new Set(['package.json', 'cordis.patch.yml', 'pnpm-workspace.yaml'])
+    if (!mergeManifests) includeFiles.add('pnpm-lock.yaml')
+    groups.push({
+      name: 'plugins', strategy: pluginsStrategy, mergeManifests,
+      sources: [{
+        from: roots.profiles, to: pluginsStrategy === 'backup' ? backup('plugins') : 'plugins',
+        // 只存声明：package.json / patch / 锁文件。node_modules 按机重装，
+        // .dsh-market 是市场缓存，cordis.yml 是 loader 产物（可重建）
+        includeFiles,
+        excludeDirs: new Set(['node_modules', '.dsh-market']),
+        excludeNames: new Set(['cordis.yml']),
+      }],
+    })
+  }
   return groups
 }
 
@@ -783,6 +799,31 @@ function strategyForPath(spec, shadowRel) {
     }
   }
   return undefined
+}
+
+/** shadow 相对路径所属组（不在任何组内 → undefined）。 */
+function groupForShadowPath(spec, shadowRel) {
+  const norm = shadowRel.split(sep).join('/')
+  for (const group of spec) {
+    for (const src of group.sources) {
+      const to = src.to.split(sep).join('/')
+      if (norm === to || norm.startsWith(to + '/')) return group
+    }
+  }
+  return undefined
+}
+
+/** 递归列出目录下所有文件（绝对路径；目录不存在 → 空）。 */
+async function listFilesRecursive(dir) {
+  const out = []
+  let entries
+  try { entries = await fsP.readdir(dir, { withFileTypes: true }) } catch { return out }
+  for (const ent of entries) {
+    const abs = join(dir, ent.name)
+    if (ent.isDirectory()) out.push(...await listFilesRecursive(abs))
+    else if (ent.isFile()) out.push(abs)
+  }
+  return out
 }
 
 async function copyTree(from, to, opts) {
@@ -871,6 +912,53 @@ async function ensureShadowRepo(binary, eff, repoDir) {
   return remote
 }
 
+// fork: 提交前对清单文件做结构化合并。
+// mirrorLiveToShadow 已把本机版本整体铺到 shadow（rm + copy），那会把对端
+// package.json 里新增的可移植依赖覆盖掉；这里以 lastSyncedCommit 为基线做三方合并，
+// 让仓库里留下双方可移植部分的并集，同时本机 link:/file:/绝对路径依赖原样保留。
+async function mergeManifestsIntoShadow(binary, { repoDir, state, spec, logger }) {
+  const baseCommit = state.lastSyncedCommit || null
+  let merged = 0
+  for (const group of spec) {
+    if (!group.mergeManifests) continue
+    if (group.strategy === 'remote') continue      // 只读镜像组不推送本机版本
+    for (const src of group.sources) {
+      const target = join(repoDir, src.to)
+      for (const abs of await listFilesRecursive(target)) {
+        const shadowRel = relative(repoDir, abs).split(sep).join('/')
+        if (!hasStructuralMerge(shadowRel)) continue
+        const livePath = resolveLivePath(spec, shadowRel)
+        if (!livePath) continue
+        const liveBuf = await fsP.readFile(livePath).catch(() => null)
+        if (liveBuf === null) continue
+        const theirsBuf = await gitShowBuf(binary, `FETCH_HEAD:${shadowRel}`, repoDir).catch(() => null)
+        const baseBuf = baseCommit ? await gitShowBuf(binary, `${baseCommit}:${shadowRel}`, repoDir).catch(() => null) : null
+        const out = mergeManifestBuffers(shadowRel, baseBuf, liveBuf, theirsBuf, { mode: 'push' })
+        if (!out || !out.changed) continue
+        await atomicWriteFile(abs, out.buffer)
+        merged++
+      }
+    }
+  }
+  if (merged && logger) logger.warn(`dsh-sync: 清单文件结构化合并 ${merged} 个（可移植依赖取并集，本机 link:/file: 依赖保留）`)
+  return { merged }
+}
+
+/**
+ * 清单文件被合并写回 live 后，profile 需要重装依赖（fork）。
+ * 只记账、不自动跑 pnpm：安装会改写 node_modules，正在运行的宿主不该被偷袭；
+ * 面板/日志提示用户执行安装并重启。
+ */
+function markInstallPending(state, shadowRel) {
+  const profile = profileOfManifest(shadowRel)
+  if (!profile) return
+  if (!state.installPending || typeof state.installPending !== 'object') state.installPending = {}
+  const prev = state.installPending[profile]
+  const files = new Set((prev && Array.isArray(prev.files)) ? prev.files : [])
+  files.add(String(shadowRel).split('/').pop())
+  state.installPending[profile] = { at: new Date().toISOString(), files: [...files] }
+}
+
 // ── Three-way push: local deltas → branch → PR → merge | conflict ──
 
 async function runPush(binary, eff, { repoDir, instanceId, state, logger, roots, preserve }) {
@@ -928,6 +1016,9 @@ async function runPush(binary, eff, { repoDir, instanceId, state, logger, roots,
   for (const p of preserve || []) {
     await gitExec(binary, ['checkout', 'FETCH_HEAD', '--', p], repoDir).catch(() => {})
   }
+
+  // 清单文件按依赖级三方合并：仓库内容留双方可移植部分的并集（fork）
+  await mergeManifestsIntoShadow(binary, { repoDir, state, spec, logger })
 
   // 未合并/异常返回时把影子仓库 HEAD 与基线拉回远端 main：否则 HEAD 停在 sync 分支上，
   // 下一轮若 fetch 失败或 reconcile 的 reset 落空，lastSyncedCommit 会被记成分支 tip
@@ -1051,15 +1142,42 @@ async function runPull(binary, eff, { repoDir, state, logger, roots }) {
     if (!livePath) { skipped++; continue }
     let liveBuf = null
     try { liveBuf = await fsP.readFile(livePath) } catch {}
-    // 机器专属保护：本地已有的插件清单文件绝不被远端覆盖（同 reconcileRemote）
-    if ((p === 'plugins' || p.startsWith('plugins/')) && liveBuf !== null) { skipped++; continue }
-    // 无共同基线：无法判断远端是否动过，本机已有文件保持不动（不覆盖、不挂账）
-    if (noCommonBase && liveBuf !== null) { skipped++; continue }
+    const group = groupForShadowPath(spec, p)
+    const manifestMerge = !!(group && group.mergeManifests && isManifestPath(p))
+    // 机器专属保护：本地已有的插件清单文件绝不被远端覆盖——并集模式（mergeManifests）
+    // 下清单改成按依赖级合并，不再整组跳过（fork）
+    if ((p === 'plugins' || p.startsWith('plugins/')) && !manifestMerge && liveBuf !== null) { skipped++; continue }
+    // 无共同基线：无法判断远端是否动过，本机已有文件保持不动（不覆盖、不挂账）；
+    // 清单文件例外，按 join 模式取并集
+    if (noCommonBase && liveBuf !== null && !manifestMerge) { skipped++; continue }
     let remoteBuf = null
     try { remoteBuf = await gitShowBuf(binary, `FETCH_HEAD:${p}`, repoDir) } catch { remoteBuf = null }
     if (remoteBuf === null) { skipped++; delete state.pendingBoth[p]; continue }   // 远端删除不镜像
     if (liveBuf !== null && Buffer.compare(liveBuf, remoteBuf) === 0) { delete state.pendingBoth[p]; continue }
     const fileBase = state.pendingBoth[p] || diffBase
+    // ── fork: 清单文件按依赖级三方合并（package.json）────────────────────
+    if (manifestMerge && hasStructuralMerge(p)) {
+      const baseCommit = state.pendingBoth[p] || syncBase || null
+      const baseBuf = baseCommit ? await gitShowBuf(binary, `${baseCommit}:${p}`, repoDir).catch(() => null) : null
+      const merged = mergeManifestBuffers(p, baseBuf, liveBuf, remoteBuf, { mode: baseBuf === null ? 'join' : 'three-way' })
+      if (merged) {
+        if (merged.conflicts.length > 0) {
+          // 双方改了同一个依赖：本机版本不动，挂账交给 AI 智能对齐/用户裁决
+          if (!state.pendingBoth[p]) state.pendingBoth[p] = fileBase
+          if (logger) logger.warn(`dsh-sync: ${p} 依赖冲突 ${merged.conflicts.map((c) => c.key).join('、')}（本机版本保留，等待对齐）`)
+          skipped++
+          continue
+        }
+        delete state.pendingBoth[p]
+        if (!merged.changed) continue
+        try {
+          await atomicWriteFile(livePath, merged.buffer)
+          markInstallPending(state, p)
+          applied++
+        } catch { skipped++ }
+        continue
+      }
+    }
     let baseBuf = null
     try { baseBuf = await gitShowBuf(binary, `${fileBase}:${p}`, repoDir) } catch { baseBuf = Buffer.alloc(0) }
     const untouched = liveBuf === null ? (baseBuf.length === 0) : Buffer.compare(liveBuf, baseBuf) === 0
@@ -1253,6 +1371,8 @@ async function reconcileRemote(binary, eff, { repoDir, state, logger, roots }) {
     const livePath = resolveLivePath(spec, p)
     if (!livePath) continue
     const strategy = strategyForPath(spec, p)
+    const group = groupForShadowPath(spec, p)
+    const manifestMerge = !!(group && group.mergeManifests && isManifestPath(p))
     // backup（各机独立备份）与 local（覆盖·本地为准）：本地是权威，远端动向一概不理
     if (strategy === 'backup' || strategy === 'local') {
       delete state.pendingBoth[p]
@@ -1272,15 +1392,40 @@ async function reconcileRemote(binary, eff, { repoDir, state, logger, roots }) {
     // 插件清单是机器专属启动配置：本地已有的文件绝不被远端覆盖（真机实证：对端
     // package.json 覆盖本机 web profile 的 bundle 列表 → 宿主重启解析不到 bundle，
     // launchd crash loop）。本地没有的清单文件照常回填，新机器的清单以并集到来。
-    if ((p === 'plugins' || p.startsWith('plugins/')) && liveBuf !== null) { localKept.push(p); continue }
+    // fork: 并集模式（mergeManifests）下清单不再整组跳过，改成按依赖级合并。
+    if ((p === 'plugins' || p.startsWith('plugins/')) && !manifestMerge && liveBuf !== null) { localKept.push(p); continue }
     // 覆盖·远端为准：无条件镜像远端（含本地改过的文件），不进冲突流程
     if (strategy === 'remote') {
       delete state.pendingBoth[p]
       try { await atomicWriteFile(livePath, remoteBuf); applied.push(p) } catch {}
       continue
     }
-    // 无共同基线：无法判断远端是否动过，本机已有的文件一律保持不动（不覆盖、不挂账）
-    if (noCommonBase && liveBuf !== null) { skipNoBase.push(p); continue }
+    // ── fork: 清单文件按依赖级三方合并（package.json）────────────────────
+    if (manifestMerge && hasStructuralMerge(p)) {
+      const baseCommit = state.pendingBoth[p] || syncBase || null
+      const baseBuf = baseCommit ? await gitShowBuf(binary, `${baseCommit}:${p}`, repoDir).catch(() => null) : null
+      const merged = mergeManifestBuffers(p, baseBuf, liveBuf, remoteBuf, { mode: baseBuf === null ? 'join' : 'three-way' })
+      if (merged) {
+        if (merged.conflicts.length > 0) {
+          if (!state.pendingBoth[p]) state.pendingBoth[p] = diffBase
+          bothModified.push({ shadowPath: p, livePath, baseCommit: state.pendingBoth[p], conflicts: merged.conflicts })
+          if (logger) logger.warn(`dsh-sync: ${p} 依赖冲突 ${merged.conflicts.map((c) => c.key).join('、')}（本机版本保留，等待对齐）`)
+          continue
+        }
+        delete state.pendingBoth[p]
+        if (merged.changed) {
+          try {
+            await atomicWriteFile(livePath, merged.buffer)
+            markInstallPending(state, p)
+            applied.push(p)
+          } catch {}
+        }
+        continue
+      }
+    }
+    // 无共同基线：无法判断远端是否动过，本机已有的文件一律保持不动（不覆盖、不挂账）；
+    // 清单文件已按 join 合并，不走这里
+    if (noCommonBase && liveBuf !== null && !manifestMerge) { skipNoBase.push(p); continue }
     // 未解决文件的基线固定在首次发现冲突时的 commit，其余文件跟随修正后的基线
     const fileBase = state.pendingBoth[p] || diffBase
     let baseBuf = null
@@ -2162,6 +2307,8 @@ module.exports = {
     __setConnection(svc) { connectionSvcRef = svc }, __resetApiproxyCache() { authedUrlCache = null; cookieCache = null },
     // 同步基线守护（0.4.8，导出供离线测试）
     resolveSyncBase, revalidatePendingBoth, EMPTY_TREE_HASH,
+    // fork: 清单结构化合并（导出供离线测试）
+    mergeManifestsIntoShadow, markInstallPending, groupForShadowPath, listFilesRecursive,
     // apiproxy 基地址（0.4.8：桌面版取宿主实际端口，导出供测试）
     setApiproxyPort, apiproxyBaseNow: () => apiproxyBase, APIPROXY_FALLBACK_BASE,
     syncSettingsSchema, Config, parseLegacySettingsYaml, __seedLegacyYaml,
@@ -2411,6 +2558,13 @@ module.exports = {
             // live，等 AI 智能对齐做语义合并——不再静默覆盖
             result.push = await runPush(eff.gitBinary, eff, { ...ctx2, preserve: both.map(f => f.shadowPath) }).catch(e => { result.pushError = String(e && e.message); return null })
             result.pull = await runPull(eff.gitBinary, eff, ctx2).catch(e => { result.pullError = String(e && e.message); return null })
+            // fork: 清单（package.json）被合并写回 live 后依赖随之变化，必须重装再重启。
+            // 这里只在日志和 status 里提示，不自动跑 pnpm —— 不能偷袭正在运行的宿主。
+            const pendingInstall = Object.keys(state.installPending || {})
+            if (pendingInstall.length > 0) {
+              result.installPending = pendingInstall
+              ctx.logger.warn(`dsh-sync: 清单文件已合并（${pendingInstall.join('、')}）——依赖需要重装：在 profile 目录执行 pnpm install 后重启宿主`)
+            }
             // conflictMode=ai：检测到双方改动 → 自动触发 AI 智能对齐（后台 job，
             // 会话内可追问；agent 只合并 live 文件，推送由 job onFinish 的 host 侧
             // 补充同步完成——prompt 不含任何凭据）
@@ -2630,6 +2784,12 @@ module.exports = {
               pendingConflict: state.lastResult && state.lastResult.push && state.lastResult.push.conflict === true
                 ? { branch: state.lastPushedBranch, prNumber: state.lastPrNumber } : null,
               bothModifiedPending: Object.keys(state.pendingBoth && typeof state.pendingBoth === 'object' ? state.pendingBoth : {}),
+              // fork: 并集模式下清单按依赖级合并；合并后的 profile 需要重装依赖再重启
+              manifests: {
+                merge: !!(eff.syncPlugins && eff.pluginsStrategy === 'union'),
+                installPending: Object.keys(state.installPending && typeof state.installPending === 'object' ? state.installPending : {}),
+                installDetail: state.installPending && typeof state.installPending === 'object' ? state.installPending : {},
+              },
               settingsPreserved: !!(state.lastResult && state.lastResult.push && state.lastResult.push.settingsPreserved),
               persist: lastPersist,
               // 当前仓库的托管方（provider 按钮组的回显 + 自建/未知主机的风险提示）
