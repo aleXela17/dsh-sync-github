@@ -1,6 +1,6 @@
 {
   "name": "@weibaohui/dsh-sync",
-  "version": "0.4.12",
+  "version": "0.4.13",
   "description": "Fork of @weibaohui/dsh-sync 0.4.11: GitHub PR support (create/merge via api.github.com), PAT kept out of the synced cordis.patch.yml, and bidirectional plugin-manifest sync (dependency-level package.json merge with machine-local specs kept local).",
   "license": "MIT",
   "keywords": [

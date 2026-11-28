@@ -116,6 +116,26 @@ test('identical inputs report no change', () => {
   assert.equal(out.text, text)
 })
 
+test('bundle the peer keeps only as a machine-local link is not listed', () => {
+  // The peer has @local/x as link:D:/… — the package never arrives here, so its
+  // bundle name must not end up in this profile's bundles list.
+  const ours = { name: 'p', dependencies: {}, dsh: { profile: { bundles: ['base'] } } }
+  const theirs = {
+    name: 'p',
+    dependencies: { '@local/x': 'link:D:/Projects/x', 'dsh-mnemon': '0.5.55' },
+    dsh: { profile: { bundles: ['base', '@local/x', 'dsh-mnemon'] } },
+  }
+  const out = merge.mergePackageJson(pkg(ours), pkg(ours), pkg(theirs))
+  assert.deepEqual(JSON.parse(out.text).dsh.profile.bundles, ['base', 'dsh-mnemon'])
+
+  // …while the machine that owns the link keeps its own bundle entry.
+  const owned = merge.mergePackageJson(pkg(ours), pkg(ours), pkg(theirs))
+  const withOwn = { ...ours, dependencies: { '@local/x': 'link:D:/Projects/x' }, dsh: { profile: { bundles: ['base', '@local/x'] } } }
+  const back = merge.mergePackageJson(pkg(ours), pkg(withOwn), pkg(theirs))
+  assert.deepEqual(JSON.parse(back.text).dsh.profile.bundles, ['base', '@local/x', 'dsh-mnemon'])
+  assert.ok(owned.ok)
+})
+
 test('file absent on the other side leaves ours untouched', () => {
   const ours = pkg({ name: 'p' })
   const out = merge.mergePackageJson(null, ours, '')

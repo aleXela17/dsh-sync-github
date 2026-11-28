@@ -242,7 +242,7 @@ function mergePackageJson(baseText, oursText, theirsText, opts) {
       continue
     }
     if (key === 'dsh' && (isPlainObject(ov) || isPlainObject(tv))) {
-      const mergedDsh = mergeDshSection(bv, ov, tv, mode)
+      const mergedDsh = mergeDshSection(bv, ov, tv, mode, t)
       conflicts.push(...mergedDsh.conflicts)
       skippedForeignLocal.push(...mergedDsh.skippedForeignLocal)
       if (Object.keys(mergedDsh.map).length > 0) out[key] = mergedDsh.map
@@ -268,8 +268,35 @@ function mergePackageJson(baseText, oursText, theirsText, opts) {
   }
 }
 
+/** Spec the given manifest declares for a package (first dependency section that has it). */
+function depSpecOf(manifest, name) {
+  if (!isPlainObject(manifest)) return undefined
+  for (const section of DEP_SECTIONS) {
+    const map = manifest[section]
+    if (isPlainObject(map) && typeof map[name] === 'string') return map[name]
+  }
+  return undefined
+}
+
+/**
+ * Bundle list = union, minus bundles the other machine keeps only as a
+ * machine-local link. Such a package never arrives there (its `link:` spec is
+ * not portable), so listing it in `dsh.profile.bundles` would make that
+ * profile reference a bundle whose package is absent — the exact failure mode
+ * that put the host into a crash loop before.
+ */
+function unionBundles(ours, theirs, theirsManifest) {
+  const oursList = Array.isArray(ours) ? ours : []
+  const theirsList = Array.isArray(theirs) ? theirs : []
+  return unionArray(oursList, theirsList).filter((name) => {
+    if (oursList.includes(name)) return true                     // ours: keep as-is
+    const spec = depSpecOf(theirsManifest, name)
+    return !(typeof spec === 'string' && isMachineLocalSpec(spec))
+  })
+}
+
 /** `dsh` section: `profile.bundles` is a union, everything else is a normal merge. */
-function mergeDshSection(base, ours, theirs, mode) {
+function mergeDshSection(base, ours, theirs, mode, theirsManifest) {
   const b = isPlainObject(base) ? base : {}
   const o = isPlainObject(ours) ? ours : {}
   const t = isPlainObject(theirs) ? theirs : {}
@@ -284,8 +311,9 @@ function mergeDshSection(base, ours, theirs, mode) {
       const profile = {}
       for (const pk of [...Object.keys(op), ...Object.keys(tp).filter((k) => !(k in op))]) {
         if (pk === 'bundles' && (Array.isArray(op[pk]) || Array.isArray(tp[pk]))) {
-          // Installing a bundle on any machine makes it part of the shared profile.
-          profile[pk] = unionArray(op[pk], tp[pk])
+          // Installing a bundle on any machine makes it part of the shared profile —
+          // unless that machine only has the package as a local `link:`.
+          profile[pk] = unionBundles(op[pk], tp[pk], theirsManifest)
           continue
         }
         if (isPlainObject(op[pk]) || isPlainObject(tp[pk])) {
