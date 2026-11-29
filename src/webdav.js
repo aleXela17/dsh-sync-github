@@ -222,7 +222,7 @@ function createWebdavClient({ url, username = '', password = '', basePath = '', 
       try { await deletePath(relJoin(relDest, rel)) }
       catch (e) { failed.push(`${rel}: ${e && e.message}`) }
     })
-    if (failed.length) throw new Error(`WebDAV 同步 ${failed.length} 个文件失败: ${failed.slice(0, 3).join(' | ')}`)
+    if (failed.length) throw new Error(`WebDAV: не удалось синхронизировать файлы (${failed.length}): ${failed.slice(0, 3).join(' | ')}`)
     const newManifest = {}
     for (const [rel, sha] of hashes) newManifest[rel] = sha
     return { uploaded: plan.uploads, deleted: plan.deletes, unchanged: plan.unchanged.length, newManifest }
@@ -232,7 +232,7 @@ function createWebdavClient({ url, username = '', password = '', basePath = '', 
    *  404 anywhere → throws 'not found' so callers can fall through to the
    *  next protocol. */
   async function downloadTreeInto(relSrc, destDir, depth = 0) {
-    if (depth > 24) throw new Error('目录嵌套过深，放弃下载')
+    if (depth > 24) throw new Error('Слишком глубокая вложенность каталогов — загрузка отменена')
     const items = await listDir(relSrc)
     if (items === null) throw new Error('not found: ' + relSrc)
     await fsP.mkdir(destDir, { recursive: true })

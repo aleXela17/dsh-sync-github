@@ -86,16 +86,16 @@ function loadSchemastery() {
     try {
       const S = createRequire(candidate)(candidate)
       if (schemasteryIsUsable(S)) { schemasterySource = candidate; return S }
-      errors.push(candidate + ': 缺少 .volatile()（需 schemastery >= 3.18.4）')
+      errors.push(candidate + ': нет .volatile() (нужен schemastery >= 3.18.4)')
     } catch (e) { errors.push(candidate + ': ' + (e && e.code || e)) }
   }
   try {
     const S = require('@deepseek-ai/schemastery')
     if (schemasteryIsUsable(S)) { schemasterySource = 'require:@deepseek-ai/schemastery'; return S }
-    errors.push('require: 缺少 .volatile()')
+    errors.push('require: нет .volatile()')
   } catch (e) { errors.push('require: ' + (e && e.code || e)) }
   lastSchemasteryError = errors.join(' | ')
-  console.warn('[dsh-sync] schemastery 不可用，改用自铸 Config（宿主设置写回可能失败，设置仍会持久化到本地文件）: ' + lastSchemasteryError)
+  console.warn('[dsh-sync] schemastery недоступен, используем собственный Config (запись настроек в хост может не сработать; сами настройки всё равно сохранятся в локальный файл): ' + lastSchemasteryError)
   return null
 }
 const Schema = loadSchemastery()
@@ -286,7 +286,7 @@ try {
   lastSchemasteryError = (lastSchemasteryError ? lastSchemasteryError + ' | ' : '') + 'Config: ' + (e && e.message)
   Config = buildFallbackConfig()
   schemaKind = 'fallback'
-  console.warn('[dsh-sync] schemastery Config 构造失败，改用自铸 Config: ' + (e && e.message))
+  console.warn('[dsh-sync] не удалось создать Config из schemastery, используем собственный Config: ' + (e && e.message))
 }
 // 测试/排障钩子：强制走自铸 Config（验证无 schemastery 时宿主 settings 通道仍可用）
 if (process.env.DSHSYNC_FORCE_FALLBACK_SCHEMA) {
@@ -544,7 +544,7 @@ function parseRepoUrl(url) {
   return { owner: info.owner, repo: info.repo, provider: info.kind }
 }
 
-const PROVIDER_LABEL = { gitcode: 'GitCode', github: 'GitHub', gitlab: 'GitLab', gitee: 'Gitee', generic: '自建/未知主机' }
+const PROVIDER_LABEL = { gitcode: 'GitCode', github: 'GitHub', gitlab: 'GitLab', gitee: 'Gitee', generic: 'свой/неизвестный хост' }
 
 /** Identify the hosting provider from a remote URL. Never throws: anything that
  *  is not one of the three known hosts is 'generic' (self-hosted / unknown) —
@@ -612,7 +612,7 @@ async function providerRepoInfo(provider, token) {
 async function checkRepoAccess(token, repoUrl, { allowUnverified = false } = {}) {
   const provider = detectRepoProvider(repoUrl)
   if (!provider.owner || !provider.repo) {
-    return { ok: false, provider, error: '无法解析仓库地址（需要 https://<host>/<owner>/<repo> 这类完整地址）' }
+    return { ok: false, provider, error: 'Не удалось разобрать адрес репозитория (нужен полный адрес вида https://<host>/<owner>/<repo>)' }
   }
   if (provider.kind === 'gitcode') {
     const r = await checkRepoPrivate(token, repoUrl)
@@ -622,24 +622,24 @@ async function checkRepoAccess(token, repoUrl, { allowUnverified = false } = {})
     if (allowUnverified) return { ok: true, provider, verified: false, unverified: true }
     return {
       ok: false, provider, verified: false, unverified: true, needConfirm: true, code: 'UNVERIFIED_REPO',
-      error: '无法校验 ' + (provider.host || '该主机') + ' 上的仓库是否为私有（dsh-sync 只识别 GitCode/GitHub/GitLab/Gitee 的私有性）。'
-        + '如果它其实是公开仓库，第一次同步会把本机 settings.yaml（可能含其它插件的明文密钥）推上去，造成密钥泄露。'
-        + '请确认该仓库为私有后再继续。',
+      error: 'Не удалось проверить, приватный ли репозиторий на ' + (provider.host || 'этом хосте') + ' (dsh-sync различает приватность только у GitCode/GitHub/GitLab/Gitee). '
+        + 'Если он на самом деле публичный, первая же синхронизация отправит туда локальный settings.yaml (в нём могут быть открытые ключи других плагинов), и секреты утекут. '
+        + 'Убедитесь, что репозиторий приватный, и продолжите.',
     }
   }
   const label = PROVIDER_LABEL[provider.kind]
   let info
   try { info = await providerRepoInfo(provider, token) } catch (e) {
-    return { ok: false, provider, verified: true, unverified: false, error: '无法访问 ' + label + ' 仓库：' + String(e && e.message || e) }
+    return { ok: false, provider, verified: true, unverified: false, error: 'Не удалось обратиться к репозиторию ' + label + ': ' + String(e && e.message || e) }
   }
   if (!info.ok) {
-    return { ok: false, provider, verified: true, unverified: false, error: '无法访问仓库（HTTP ' + info.status + '）：' + ((info.json && (info.json.message || info.json.error)) || '') }
+    return { ok: false, provider, verified: true, unverified: false, error: 'Не удалось обратиться к репозиторию (HTTP ' + info.status + '): ' + ((info.json && (info.json.message || info.json.error)) || '') }
   }
   if (info.privateFlag !== true) {
     return {
       ok: false, provider, verified: true, unverified: false, isPublic: true,
-      error: '检测到公共仓库（' + label + '：' + provider.owner + '/' + provider.repo + '）。dsh-sync 会同步含凭证的 settings.yaml，'
-        + '必须使用私有仓库——请先把仓库设为私有，再保存。',
+      error: 'Обнаружен публичный репозиторий (' + label + ': ' + provider.owner + '/' + provider.repo + '). dsh-sync синхронизирует settings.yaml с секретами, '
+        + 'нужен только приватный репозиторий — сделайте его приватным и сохраните заново.',
     }
   }
   return { ok: true, provider, verified: true, unverified: false, owner: provider.owner, repo: provider.repo, defaultBranch: info.defaultBranch || 'main' }
@@ -663,11 +663,11 @@ async function gitcodeRequest(token, method, path, body, { apiBase = GITCODE_API
  *  because sync carries credentials (settings.yaml is mirrored wholesale). */
 async function checkRepoPrivate(token, repoUrl) {
   const parsed = parseRepoUrl(repoUrl)
-  if (!parsed) return { ok: false, error: '无法解析仓库地址（需要 https://gitcode.com/<owner>/<repo>）' }
+  if (!parsed) return { ok: false, error: 'Не удалось разобрать адрес репозитория (нужен https://gitcode.com/<owner>/<repo>)' }
   const r = await gitcodeRequest(token, 'GET', `/repos/${parsed.owner}/${parsed.repo}`)
-  if (!r.ok) return { ok: false, error: `无法访问仓库（HTTP ${r.status}）：${(r.json && r.json.message) || r.text.slice(0, 120)}` }
+  if (!r.ok) return { ok: false, error: `Не удалось обратиться к репозиторию (HTTP ${r.status}): ${(r.json && r.json.message) || r.text.slice(0, 120)}` }
   const priv = r.json && (r.json.private === true || r.json.private === 'true')
-  if (!priv) return { ok: false, error: '检测到公共仓库。dsh-sync 会同步含凭证的 settings.yaml，必须使用私有仓库——请到 gitcode.com 将该仓库设为私有，或新建私有仓库后再填地址。', isPublic: true }
+  if (!priv) return { ok: false, error: 'Обнаружен публичный репозиторий. dsh-sync синхронизирует settings.yaml с секретами, поэтому нужен приватный репозиторий: сделайте этот репозиторий приватным на gitcode.com или создайте новый приватный и впишите его адрес.', isPublic: true }
   return { ok: true, owner: parsed.owner, repo: parsed.repo, defaultBranch: r.json && (r.json.default_branch || 'main') }
 }
 
@@ -940,7 +940,7 @@ async function mergeManifestsIntoShadow(binary, { repoDir, state, spec, logger }
       }
     }
   }
-  if (merged && logger) logger.warn(`dsh-sync: 清单文件结构化合并 ${merged} 个（可移植依赖取并集，本机 link:/file: 依赖保留）`)
+  if (merged && logger) logger.warn(`dsh-sync: структурно объединено манифестов: ${merged} (переносимые зависимости объединены, локальные link:/file: сохранены)`)
   return { merged }
 }
 
@@ -1064,8 +1064,8 @@ async function runPush(binary, eff, { repoDir, instanceId, state, logger, roots,
     const prRes = await createPullRequest(eff.token, parsed.owner, parsed.repo, prBody)
     if (!prRes.ok) {
       // 409 = branch already has an open PR (idempotent retry); try to find it
-      if (prRes.status === 409) return { pushed: true, prConflict: true, message: '已有进行中的同步 PR' }
-      throw new Error(`创建 PR 失败（HTTP ${prRes.status}）：${(prRes.json && prRes.json.message) || prRes.text.slice(0, 160)}`)
+      if (prRes.status === 409) return { pushed: true, prConflict: true, message: 'Уже есть незакрытый PR синхронизации' }
+      throw new Error(`Не удалось создать PR (HTTP ${prRes.status}): ${(prRes.json && prRes.json.message) || prRes.text.slice(0, 160)}`)
     }
     const prNumber = prRes.json && (prRes.json.number || prRes.json.id)
     state.lastPushedBranch = branch
@@ -1088,7 +1088,7 @@ async function runPush(binary, eff, { repoDir, instanceId, state, logger, roots,
     
     if (mergeable) {
       const mr = await mergePullRequest(eff.token, parsed.owner, parsed.repo, prNumber, 'squash')
-      if (!mr.ok) throw new Error(`合并 PR 失败（HTTP ${mr.status}）`)
+      if (!mr.ok) throw new Error(`Не удалось слить PR (HTTP ${mr.status})`)
       // 合并即删远端 sync 分支（best effort）：不删的话每次同步遗留一个分支，
       // 真机仓库实测两天积了 970+ 个 sync/* 分支
       await gitExec(binary, ['push', remote, '--delete', branch], repoDir, authEnv).catch(() => {})
@@ -1164,7 +1164,7 @@ async function runPull(binary, eff, { repoDir, state, logger, roots }) {
         if (merged.conflicts.length > 0) {
           // 双方改了同一个依赖：本机版本不动，挂账交给 AI 智能对齐/用户裁决
           if (!state.pendingBoth[p]) state.pendingBoth[p] = fileBase
-          if (logger) logger.warn(`dsh-sync: ${p} 依赖冲突 ${merged.conflicts.map((c) => c.key).join('、')}（本机版本保留，等待对齐）`)
+          if (logger) logger.warn(`dsh-sync: ${p}: конфликт зависимостей ${merged.conflicts.map((c) => c.key).join(', ')} (локальные версии сохранены, ждём выравнивания)`)
           skipped++
           continue
         }
@@ -1300,8 +1300,8 @@ async function resolveSyncBase(binary, repoDir, lastSynced, logger) {
   if (isAncestor) return lastSynced
   const mb = (await gitExec(binary, ['merge-base', lastSynced, 'FETCH_HEAD'], repoDir).catch(() => '')).trim()
   if (logger) {
-    logger.warn('dsh-sync: 同步基线 ' + String(lastSynced).slice(0, 8) +
-      ' 已不是远端 tip 的祖先（远端 main 被改写或回退？），改用共同祖先 ' + (mb ? mb.slice(0, 8) : '（无）'))
+    logger.warn('dsh-sync: базовая точка синхронизации ' + String(lastSynced).slice(0, 8) +
+      ' уже не предок удалённого tip (main на удалённой стороне переписан или откачен?), берём общего предка ' + (mb ? mb.slice(0, 8) : '(нет)'))
   }
   return mb || null
 }
@@ -1327,8 +1327,8 @@ async function revalidatePendingBoth(binary, repoDir, state, logger) {
     pending[p] = mb
   }
   if (cleared.length && logger) {
-    logger.warn('dsh-sync: 挂账基线失效，已自动销账 ' + cleared.length + ' 个文件（远端其实没改过它们）' +
-      (cleared.length <= 3 ? '：' + cleared.join('、') : ''))
+    logger.warn('dsh-sync: просроченная базовая точка недействительна, автоматически списано файлов: ' + cleared.length + ' (удалённая сторона их на самом деле не меняла)' +
+      (cleared.length <= 3 ? ': ' + cleared.join(', ') : ''))
   }
   return { cleared }
 }
@@ -1409,7 +1409,7 @@ async function reconcileRemote(binary, eff, { repoDir, state, logger, roots }) {
         if (merged.conflicts.length > 0) {
           if (!state.pendingBoth[p]) state.pendingBoth[p] = diffBase
           bothModified.push({ shadowPath: p, livePath, baseCommit: state.pendingBoth[p], conflicts: merged.conflicts })
-          if (logger) logger.warn(`dsh-sync: ${p} 依赖冲突 ${merged.conflicts.map((c) => c.key).join('、')}（本机版本保留，等待对齐）`)
+          if (logger) logger.warn(`dsh-sync: ${p}: конфликт зависимостей ${merged.conflicts.map((c) => c.key).join(', ')} (локальные версии сохранены, ждём выравнивания)`)
           continue
         }
         delete state.pendingBoth[p]
@@ -1540,7 +1540,7 @@ async function promoteSnapshotToCloud(binary, eff, { repoDir, instanceId, state,
     return { promoted: true, prSkipped: true, branch }
   }
   const prRes = await createPullRequest(eff.token, parsed.owner, parsed.repo, { head: branch, base: eff.branch, title: `dsh-sync snapshot ${instanceId} ${snapName}`, body: 'snapshot → cloud archive' })
-  if (!prRes.ok) throw new Error(`创建快照 PR 失败（HTTP ${prRes.status}）：${(prRes.json && prRes.json.message) || prRes.text.slice(0, 160)}`)
+  if (!prRes.ok) throw new Error(`Не удалось создать PR со снимком (HTTP ${prRes.status}): ${(prRes.json && prRes.json.message) || prRes.text.slice(0, 160)}`)
   const prNumber = prRes.json && (prRes.json.number || prRes.json.id)
   let merged = false
   try {
@@ -1726,17 +1726,17 @@ function categoryForLogical(spec, logicalPath) {
  *  只有完全无法识别类别的路径才 block。写入前始终拍 pre-remote-pull 安全快照可回滚。 */
 function pullSafety(category, isMine, liveExists) {
   if (category === 'skills') return { action: 'apply' }
-  if (category === 'sessions') return { action: 'apply', warn: '另一台机器的会话日志（对话历史）' }
+  if (category === 'sessions') return { action: 'apply', warn: 'логи сессий (история диалогов) другой машины' }
   if (category === 'plugins') {
     if (isMine) return { action: 'apply' }
-    if (liveExists) return { action: 'apply', warn: '插件清单是机器专属启动配置，覆盖可能导致宿主重启崩溃（crash loop）' }
-    return { action: 'apply', warn: '本机无该插件清单，按新增拉取' }
+    if (liveExists) return { action: 'apply', warn: 'манифест плагинов — это машинная конфигурация запуска; перезапись может уронить хост в цикле перезапусков' }
+    return { action: 'apply', warn: 'манифеста плагинов на этой машине нет — забирается как новый' }
   }
   if (category === 'settings') {
     if (isMine) return { action: 'apply' }
-    return { action: 'apply', warn: 'settings.yaml 含机器专属凭证与模型配置，整文件替换可能打挂配置；建议改用「AI 智能对齐」逐键合并' }
+    return { action: 'apply', warn: 'settings.yaml содержит машинные секреты и настройки моделей; замена файла целиком может сломать конфигурацию — лучше «ИИ-выравнивание» по ключам' }
   }
-  return { action: 'block', reason: '未识别的路径类别，不处理' }
+  return { action: 'block', reason: 'неизвестная категория пути — не обрабатывается' }
 }
 
 /** Parse `git ls-tree` output: `<mode> <type> <object>\t<name>` per line. */
@@ -1874,7 +1874,7 @@ async function applyRemotePullPlan(binary, eff, { repoDir, state, roots }, plan)
     try {
       const remoteBuf = await gitShowBuf(binary, `${BROWSE_REF}:${p.remotePath}`, repoDir)
       const livePath = resolveLivePath(spec, p.logicalPath)
-      if (!livePath) { failed.push({ path: p.remotePath, error: '无法映射到 live 路径' }); continue }
+      if (!livePath) { failed.push({ path: p.remotePath, error: 'не удалось сопоставить с live-путём' }); continue }
       await atomicWriteFile(livePath, remoteBuf)
       applied.push(p.remotePath)
     } catch (e) { failed.push({ path: p.remotePath, error: String(e && e.message) }) }
@@ -2001,11 +2001,11 @@ async function finalizeConflictBranch(binary, eff, { repoDir, branch, prNumber, 
   const log = (m) => { if (logger && logger.warn) logger.warn(m) }
   const remote = eff.repoUrl, authEnv = gitAuthEnv(eff)
   const unmerged = await gitExec(binary, ['diff', '--name-only', '--diff-filter=U'], repoDir).catch(() => '')
-  if (String(unmerged || '').trim()) return { merged: false, reason: '仍有未解决的冲突文件：' + String(unmerged).trim().slice(0, 300) }
+  if (String(unmerged || '').trim()) return { merged: false, reason: 'Остались неразрешённые конфликтные файлы: ' + String(unmerged).trim().slice(0, 300) }
   // agent 工作期间（无锁阶段）若有并发自动同步重置了影子仓库，HEAD 已不在目标
   // 分支上——此时推送的是错误内容，明确失败让用户重新发起，而不是静默推错
   const cur = (await gitExec(binary, ['rev-parse', '--abbrev-ref', 'HEAD'], repoDir).catch(() => '')).trim()
-  if (cur !== branch) return { merged: false, reason: `影子仓库当前在 ${cur || 'detached HEAD'}，不在分支 ${branch}（可能被并发同步重置）——请重新发起冲突处理` }
+  if (cur !== branch) return { merged: false, reason: `Теневой репозиторий сейчас на ${cur || 'detached HEAD'}, а не на ветке ${branch} (возможно, сброшен параллельной синхронизацией) — запустите обработку конфликта заново` }
   await gitExec(binary, ['push', remote, `HEAD:${branch}`], repoDir, authEnv)
   const parsed = parseRepoUrl(eff.repoUrl)
   if (!parsed) return { merged: true, prSkipped: true }
@@ -2020,11 +2020,11 @@ async function finalizeConflictBranch(binary, eff, { repoDir, branch, prNumber, 
         lastState = det.json.mergeable
         if (det.json.mergeable === true) { mergeable = true; break }
       }
-    } catch (e) { log(`dsh-sync: PR 轮询失败：${e && e.message}`) }
+    } catch (e) { log(`dsh-sync: не удалось опросить PR: ${e && e.message}`) }
   }
-  if (!mergeable) return { merged: false, reason: lastState === false ? 'PR 仍报 mergeable=false（冲突可能未全部解决）' : 'PR mergeable 状态超时未就绪' }
+  if (!mergeable) return { merged: false, reason: lastState === false ? 'PR всё ещё сообщает mergeable=false (возможно, не все конфликты решены)' : 'статус mergeable у PR не стал готов за отведённое время' }
   const mr = await mergePullRequest(eff.token, parsed.owner, parsed.repo, prNumber, 'squash')
-  if (!mr.ok) return { merged: false, reason: `合并 PR 失败（HTTP ${mr.status}）` }
+  if (!mr.ok) return { merged: false, reason: `Не удалось слить PR (HTTP ${mr.status})` }
   // 合并即删远端 sync 分支 + 影子基线推进到 main（与 runPush 合并路径一致）
   await gitExec(binary, ['push', remote, '--delete', branch], repoDir, authEnv).catch(() => {})
   await gitExec(binary, ['fetch', remote, eff.branch], repoDir, authEnv).catch(() => {})
@@ -2132,8 +2132,8 @@ function setApiproxyPort(port) {
 // 网络层失败要带上试过的基地址：否则只有 undici 的裸 `fetch failed`，看不出是端口
 // 不对、认证失败还是路由缺失（桌面版 3080 就是被这条坑掉的）
 function apiproxyUnreachable(e) {
-  return new Error(`apiproxy 连接失败（基地址 ${apiproxyBase}）：${(e && e.message) || e}` +
-    '。桌面版应取宿主实际端口；dsh web 默认 3080，可用 DSH_WEB_URL 覆盖')
+  return new Error(`apiproxy: не удалось подключиться (базовый адрес ${apiproxyBase}): ${(e && e.message) || e}` +
+    '. В Desktop берётся фактический порт хоста; у dsh web по умолчанию 3080, переопределяется переменной DSH_WEB_URL')
 }
 let connectionSvcRef = null
 let authedUrlCache = null
@@ -2190,14 +2190,14 @@ async function apiproxyLegacy(dotted, request) {
 async function apiproxy(methodSlash, request) {
   let out = await apiproxyCall(methodSlash, request, cookieCache)
   if (out.unauthorized) out = await apiproxyCall(methodSlash, request, await mintCookie())
-  if (out.unauthorized) throw new Error(`apiproxy ${methodSlash}: dsh web 认证失败（无法铸造 BrowserAuth cookie；需要 dsh ≥0.1.2 的 connection.authenticatedUrl）`)
+  if (out.unauthorized) throw new Error(`apiproxy ${methodSlash}: не удалось пройти аутентификацию dsh web (не удаётся выпустить cookie BrowserAuth; нужен connection.authenticatedUrl из dsh ≥0.1.2)`)
   if (out.notFound) {
     const res = await apiproxyLegacy(methodSlash.replace('/', '.'), request)
-    if (!res || !res.ok) throw new Error(`apiproxy ${methodSlash} 失败: ` + JSON.stringify(res || out.raw).slice(0, 200))
+    if (!res || !res.ok) throw new Error(`apiproxy ${methodSlash}: ошибка: ` + JSON.stringify(res || out.raw).slice(0, 200))
     return res.value
   }
   const res = out.res
-  if (!res || !res.ok) throw new Error(`apiproxy ${methodSlash} 失败: ` + JSON.stringify((res && res.error) || out.raw || {}).slice(0, 200))
+  if (!res || !res.ok) throw new Error(`apiproxy ${methodSlash}: ошибка: ` + JSON.stringify((res && res.error) || out.raw || {}).slice(0, 200))
   return res.value
 }
 
@@ -2209,7 +2209,7 @@ async function runAgentViaApiproxy({ prompt, dir, job, sessions, logger }) {
     // 1. 创建主对话级 session（有 bash）+ 发 prompt（0.1.2-rc.1：斜杠端点 + args 包裹）
     const created = await apiproxy('session/create', { cwd: dir })
     const sessionId = created && created.sessionId
-    if (!sessionId) throw new Error('session/create 未返回 sessionId')
+    if (!sessionId) throw new Error('session/create не вернул sessionId')
     job.sessionId = sessionId
     await apiproxy('session/prompt', {
       requestId: 'dshsync-' + randomUUID(),
@@ -2220,7 +2220,7 @@ async function runAgentViaApiproxy({ prompt, dir, job, sessions, logger }) {
     // 2. events 泵：ctx.sessions.get(sessionId) 同进程读活会话 events，300ms 取新。
     //    优先 snapshotEvents()（事件 spill 后 .events 可能非数组，参考 dsh-session-title）
     let session
-    try { session = sessions.get(sessionId) } catch (e) { throw new Error('ctx.sessions.get(' + sessionId + ') 失败: ' + (e && e.message)) }
+    try { session = sessions.get(sessionId) } catch (e) { throw new Error('ctx.sessions.get(' + sessionId + ') — ошибка: ' + (e && e.message)) }
     const seen = new Set()
     const liveLine = (text) => { job.output = (job.output + text).slice(-CONFLICT_RUN_OUTPUT_CAP) }
     let finished = false
@@ -2268,7 +2268,7 @@ async function runAgentViaApiproxy({ prompt, dir, job, sessions, logger }) {
     clearInterval(timer); pump()
     job.status = finished ? 'done' : 'error'
     job.code = finished ? 0 : 1
-    if (!finished) job.output += '\n[超时未完成]'
+    if (!finished) job.output += '\n[не завершено: таймаут]'
   } finally {
     if (typeof job.onFinish === 'function') { try { job.onFinish() } catch {} }
   }
@@ -2284,7 +2284,7 @@ function createAgentRunJob({ prompt, dir, jobs, logger, sessions, onFinish }) {
   // events 经 ctx.sessions.get 流式读。
   if (!sessions || typeof sessions.get !== 'function') {
     job.status = 'error'
-    job.output = 'sessions 服务不可用（动态 ctx.inject 失败）'
+    job.output = 'сервис sessions недоступен (динамический ctx.inject не удался)'
     if (typeof onFinish === 'function') { try { onFinish() } catch {} }
     return job
   }
@@ -2341,7 +2341,7 @@ module.exports = {
       clearedKeys = new Set(parseClearedKeys(rawSettings))
       try { fileSettingsMtime = fsSync.statSync(settingsFile).mtimeMs } catch {}
     } catch (e) {
-      if (e && e.code !== 'ENOENT') ctx.logger.warn('dsh-sync: 读取 ' + settingsFile + ' 失败: ' + (e && e.message))
+      if (e && e.code !== 'ENOENT') ctx.logger.warn('dsh-sync: не удалось прочитать ' + settingsFile + ': ' + (e && e.message))
     }
     async function persistSettingsFile() {
       try {
@@ -2354,13 +2354,13 @@ module.exports = {
         return true
       } catch (e) {
         lastPersist = { ...lastPersist, fileOk: false, fileError: String(e && e.message || e), at: new Date().toISOString() }
-        try { ctx.logger.warn('dsh-sync: 写入 ' + settingsFile + ' 失败: ' + (e && e.message)) } catch {}
+        try { ctx.logger.warn('dsh-sync: не удалось записать ' + settingsFile + ': ' + (e && e.message)) } catch {}
         return false
       }
     }
 
     // askpass 助手先于任何远端 git 命令落盘（GIT_ASKPASS env 注入的前提）
-    writeAskpass().catch(e => ctx.logger.warn(`dsh-sync: askpass 初始化失败: ${e && e.message}`))
+    writeAskpass().catch(e => ctx.logger.warn(`dsh-sync: не удалось инициализировать askpass: ${e && e.message}`))
 
     // ── 0.1.7 settings 接线 ──
     // 命名空间必须匹配 /^[a-z][a-z0-9-]*$/ —— 点号形式会被 settings 写入通道拒绝
@@ -2400,7 +2400,7 @@ module.exports = {
     function refreshLive(attempt = 0) {
       const d = readDescriptor()
       if (d) {
-        if (!liveSeen) try { ctx.logger.info(`dsh-sync: settings 文档投影就绪`) } catch {}
+        if (!liveSeen) try { ctx.logger.info(`dsh-sync: проекция документа settings готова`) } catch {}
         liveSeen = true
         if (d.value && typeof d.value === 'object') liveSettings = d.value
         return
@@ -2457,7 +2457,7 @@ module.exports = {
             await persistSettingsFile().catch(() => {})
             migrationSettled = true
             refreshLive()
-            try { ctx.logger.warn(`dsh-sync: 已从 settings.yaml.imported 迁移同步设置到 profile`) } catch {}
+            try { ctx.logger.warn(`dsh-sync: настройки синхронизации перенесены из settings.yaml.imported в профиль`) } catch {}
             return
           } catch { /* loader 未就绪 → 走重试 */ }
         }
@@ -2528,10 +2528,10 @@ module.exports = {
         const eff = syncSettings()
         const gitOn = gitProtocolOn(eff)
         const backupProtos = resolveBackupProtocols(eff)
-        if (!gitOn && backupProtos.length === 0) throw new Error('未启用任何同步/备份协议：请至少配置 Git 仓库、WebDAV 或本地文件夹之一（到 ⚙ 同步设置 对应页签填写）')
-        if (gitOn && !(await gitAvailable(eff.gitBinary))) throw new Error('PATH 上找不到 git')
+        if (!gitOn && backupProtos.length === 0) throw new Error('Не включён ни один протокол синхронизации или копирования: настройте хотя бы Git-репозиторий, WebDAV или локальную папку (⚙ «Настройки синхронизации», нужная вкладка)')
+        if (gitOn && !(await gitAvailable(eff.gitBinary))) throw new Error('git не найден в PATH')
         const release = await acquireLock(lockFile)
-        if (release === null) throw new Error('另一个同步进程正在运行（已跳过）')
+        if (release === null) throw new Error('уже работает другой процесс синхронизации (пропущено)')
         const started = Date.now()
         let result = { pushed: false, pulled: false }
         try {
@@ -2563,13 +2563,13 @@ module.exports = {
             const pendingInstall = Object.keys(state.installPending || {})
             if (pendingInstall.length > 0) {
               result.installPending = pendingInstall
-              ctx.logger.warn(`dsh-sync: 清单文件已合并（${pendingInstall.join('、')}）——依赖需要重装：在 profile 目录执行 pnpm install 后重启宿主`)
+              ctx.logger.warn(`dsh-sync: манифесты объединены (${pendingInstall.join(', ')}) — зависимости нужно переустановить: выполните pnpm install в каталоге профиля и перезапустите хост`)
             }
             // conflictMode=ai：检测到双方改动 → 自动触发 AI 智能对齐（后台 job，
             // 会话内可追问；agent 只合并 live 文件，推送由 job onFinish 的 host 侧
             // 补充同步完成——prompt 不含任何凭据）
             result.alignSkipped = autoAlign && eff.conflictMode === 'ai' && both.length > AUTO_ALIGN_MAX_FILES
-              ? { reason: `bothModified ${both.length} 个，超过自动对齐规模上限 ${AUTO_ALIGN_MAX_FILES}（多为双机首次收敛 churn，非人工冲突）；保留双方版本，可到设置页手动处理` }
+              ? { reason: `bothModified: ${both.length}, это больше предела автоматического выравнивания (${AUTO_ALIGN_MAX_FILES}); обычно это первичная сходимость двух машин, а не ручной конфликт — обе версии сохранены, разобрать можно на странице настроек` }
               : undefined
             if (autoAlign && eff.conflictMode === 'ai' && both.length > 0 && both.length <= AUTO_ALIGN_MAX_FILES && !alignState.active) {
               const sig = both.map(f => f.shadowPath).sort().join('|')
@@ -2920,13 +2920,13 @@ module.exports = {
               } catch (e) {
                 hostOk = false
                 hostError = String(e && e.message || e)
-                ctx.logger.warn('dsh-sync: 宿主 settings 写回失败（设置已持久化到 ' + settingsFile + '，重启后仍生效）: ' + hostError)
+                ctx.logger.warn('dsh-sync: не удалось записать настройки в хост (настройки сохранены в ' + settingsFile + '; после перезапуска они действуют): ' + hostError)
               }
             } else {
               hostError = 'settings service unavailable'
             }
             lastPersist = { ...lastPersist, hostOk, hostError, at: new Date().toISOString() }
-            if (!fileOk) ctx.logger.warn('dsh-sync: 设置未能落盘（settings.json 写入失败）')
+            if (!fileOk) ctx.logger.warn('dsh-sync: настройки не сохранились на диск (запись settings.json не удалась)')
             const eff = syncSettings()
             const { token, webdavPassword: _wdvPw, ...safe } = eff
             sendJson(res, 200, {
@@ -2952,7 +2952,7 @@ module.exports = {
             const kind = body.protocol
             if (kind === 'webdav') {
               const url = typeof body.url === 'string' && body.url ? body.url : eff.webdavUrl
-              if (!url) { sendJson(res, 200, { ok: false, error: '缺少 WebDAV 地址' }); return }
+              if (!url) { sendJson(res, 200, { ok: false, error: 'Не задан адрес WebDAV' }); return }
               try {
                 const client = createWebdavClient({
                   url,
@@ -2966,7 +2966,7 @@ module.exports = {
             }
             if (kind === 'local') {
               const dir = expandTilde(typeof body.dir === 'string' && body.dir ? body.dir : eff.localDir)
-              if (!dir) { sendJson(res, 200, { ok: false, error: '缺少备份目录' }); return }
+              if (!dir) { sendJson(res, 200, { ok: false, error: 'Не задан каталог резервных копий' }); return }
               try {
                 await fsP.mkdir(dir, { recursive: true })
                 const probe = join(dir, `.dsh-sync-probe-${randomUUID().slice(0, 8)}`)
@@ -2979,7 +2979,7 @@ module.exports = {
             if (kind === 'git') {
               const url = typeof body.repoUrl === 'string' && body.repoUrl ? body.repoUrl : eff.repoUrl
               const token = typeof body.token === 'string' && body.token ? body.token : eff.token
-              if (!url || !token) { sendJson(res, 200, { ok: false, error: '缺少仓库地址或访问令牌' }); return }
+              if (!url || !token) { sendJson(res, 200, { ok: false, error: 'Не заданы адрес репозитория или токен доступа' }); return }
               const check = await checkRepoAccess(token, url, { allowUnverified: body.allowUnverifiedRepo === true })
               sendJson(res, 200, {
                 ok: !!check.ok, error: check.error, code: check.code, needConfirm: !!check.needConfirm,
@@ -2987,7 +2987,7 @@ module.exports = {
               })
               return
             }
-            sendJson(res, 400, { error: '未知协议：' + String(kind) })
+            sendJson(res, 400, { error: 'Неизвестный протокол: ' + String(kind) })
             return
           }
 
@@ -2999,23 +2999,23 @@ module.exports = {
           if (req.method === 'POST' && apiPath.endsWith('/dsh-sync/api/conflict/run')) {
             await stateLoaded
             const eff = syncSettings()
-            if (eff.conflictMode !== 'ai') { sendJson(res, 403, { error: 'conflictMode 为 manual，AI 冲突处理已关闭（设置页改为「ai」后可用）' }); return }
-            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: '未配置仓库或令牌' }); return }
+            if (eff.conflictMode !== 'ai') { sendJson(res, 403, { error: 'conflictMode = manual, ИИ-обработка конфликтов выключена (включится, если поставить «ai» на странице настроек)' }); return }
+            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: 'Не заданы репозиторий или токен' }); return }
             const conflictProvider = detectRepoProvider(eff.repoUrl)
             if (conflictProvider.kind !== 'gitcode') {
-              sendJson(res, 400, { error: 'AI 冲突处理依赖 PR 流程，目前仅在 GitCode 仓库上可用（当前主机 ' + (conflictProvider.host || '未知') + '）：换用 GitCode 私有仓库，或手动解决分支冲突' })
+              sendJson(res, 400, { error: 'ИИ-обработка конфликтов работает через PR и пока доступна только на GitCode (текущий хост ' + (conflictProvider.host || 'неизвестен') + '): перейдите на приватный репозиторий GitCode или разрешите конфликт ветки вручную' })
               return
             }
             const body = await readJsonBody(req)
             const branch = body.branch || state.lastPushedBranch
             const prNumber = body.prNumber || state.lastPrNumber
-            if (!branch || !prNumber) { sendJson(res, 400, { error: '没有待解决的冲突 PR' }); return }
+            if (!branch || !prNumber) { sendJson(res, 400, { error: 'Нет PR с неразрешённым конфликтом' }); return }
             // prepare 动影子仓库，与自动同步互斥：持锁做，做完释放再放 agent
             const release = await acquireLock(lockFile)
-            if (release === null) { sendJson(res, 409, { error: '另一个同步进程正在运行，稍后再试' }); return }
+            if (release === null) { sendJson(res, 409, { error: 'Уже работает другой процесс синхронизации, попробуйте позже' }); return }
             let prep
             try { prep = await prepareConflictTree(eff.gitBinary, eff, { repoDir, branch }) }
-            catch (e) { release(); sendJson(res, 400, { error: '准备冲突工作树失败：' + String(e && e.message || e) }); return }
+            catch (e) { release(); sendJson(res, 400, { error: 'Не удалось подготовить рабочее дерево для конфликта: ' + String(e && e.message || e) }); return }
             release()
             // finalize 收尾（两条路径共用）：push + 轮询 mergeable + squash 合并。
             // 持锁（带重试）：影子仓库推进与自动同步互斥。
@@ -3024,22 +3024,22 @@ module.exports = {
                 const release2 = await acquireLock(lockFile)
                 if (release2 === null) {
                   if (n < 4) return setTimeout(() => post(n + 1), 5000)
-                  job.status = 'error'; job.code = 1; job.output += '\n[finalize 失败] 同步锁被占，稍后可重试\n'; return
+                  job.status = 'error'; job.code = 1; job.output += '\n[finalize: ошибка] блокировка синхронизации занята, можно повторить позже\n'; return
                 }
                 try {
                   const r = await finalizeConflictBranch(eff2.gitBinary, eff2, { repoDir, branch: branch2, prNumber: prNumber2, state, logger: ctx.logger })
-                  if (r.merged) job.output += r.prSkipped ? '\n已推送分支（本地远端，无 PR 可合并）\n' : `\nPR #${prNumber2} 已合并，分支已清理\n`
-                  else { job.status = 'error'; job.code = 1; job.output += '\n[finalize 失败] ' + r.reason + '\n' }
+                  if (r.merged) job.output += r.prSkipped ? '\nВетка отправлена (удалённая сторона локальная, сливать PR нечего)\n' : `\nPR #${prNumber2} слит, ветка удалена\n`
+                  else { job.status = 'error'; job.code = 1; job.output += '\n[finalize: ошибка] ' + r.reason + '\n' }
                 } catch (e) {
                   job.status = 'error'; job.code = 1
-                  job.output += '\n[finalize 异常] ' + String(e && e.message || e) + '\n'
+                  job.output += '\n[finalize: исключение] ' + String(e && e.message || e) + '\n'
                 } finally { release2() }
               }
               post(0)
             }
             if (prep.autoMerged) {
               // merge 干净通过：PR 应已可合并，无需 agent，直接走 host finalize
-              const job = { id: 'ag' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), status: 'running', startedAt: new Date().toISOString(), dir: repoDir, output: '合并无冲突，直接推送并合并 PR…\n', code: null }
+              const job = { id: 'ag' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), status: 'running', startedAt: new Date().toISOString(), dir: repoDir, output: 'Конфликтов нет — отправляю и сливаю PR…\n', code: null }
               conflictRunJobs.set(job.id, job)
               finalizeJob(job, eff, branch, prNumber)
               sendJson(res, 202, { jobId: job.id, status: job.status, autoMerged: true })
@@ -3075,11 +3075,11 @@ module.exports = {
           if (req.method === 'POST' && apiPath.endsWith('/dsh-sync/api/align/run')) {
             await stateLoaded
             const eff = syncSettings()
-            if (eff.conflictMode !== 'ai') { sendJson(res, 403, { error: 'conflictMode 为 manual，AI 智能对齐已关闭（设置页改为「ai」后可用）' }); return }
-            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: '未配置仓库或令牌' }); return }
+            if (eff.conflictMode !== 'ai') { sendJson(res, 403, { error: 'conflictMode = manual, ИИ-выравнивание выключено (включится, если поставить «ai» на странице настроек)' }); return }
+            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: 'Не заданы репозиторий или токен' }); return }
             let syncResult = null
             try { syncResult = await runSync({ autoAlign: false }) }
-            catch (e) { sendJson(res, 400, { error: '同步预检失败：' + String(e && e.message || e) }); return }
+            catch (e) { sendJson(res, 400, { error: 'Предварительная проверка синхронизации не удалась: ' + String(e && e.message || e) }); return }
             const rec = syncResult && syncResult.reconcile
             const fresh = (rec && Array.isArray(rec.bothModified)) ? rec.bothModified : []
             state.pendingBoth = state.pendingBoth && typeof state.pendingBoth === 'object' ? state.pendingBoth : {}
@@ -3114,19 +3114,19 @@ module.exports = {
           if (req.method === 'POST' && apiPath.endsWith('/dsh-sync/api/prune-branches')) {
             await stateLoaded
             const eff = syncSettings()
-            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: '未配置仓库或令牌' }); return }
+            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: 'Не заданы репозиторий или токен' }); return }
             const pruneProvider = detectRepoProvider(eff.repoUrl)
             if (pruneProvider.kind !== 'gitcode') {
-              sendJson(res, 400, { error: '清理遗留分支走的是 GitCode PR 列表接口，目前仅支持 GitCode 仓库（当前主机 ' + (pruneProvider.host || '未知') + '）——请到仓库网页端手动删除 sync/* 分支' })
+              sendJson(res, 400, { error: 'Чистка оставшихся веток идёт через список PR GitCode и пока поддерживает только GitCode (текущий хост ' + (pruneProvider.host || 'неизвестен') + '): удалите ветки sync/* вручную на сайте репозитория' })
               return
             }
             const parsed = parseRepoUrl(eff.repoUrl)
-            if (!parsed) { sendJson(res, 400, { error: '仅支持 GitCode 仓库' }); return }
+            if (!parsed) { sendJson(res, 400, { error: 'Поддерживается только GitCode' }); return }
             const hasShadow = await fsP.access(join(repoDir, '.git')).then(() => true).catch(() => false)
-            if (!hasShadow) { sendJson(res, 400, { error: '影子仓库未初始化，先同步一次' }); return }
+            if (!hasShadow) { sendJson(res, 400, { error: 'Теневой репозиторий не инициализирован — сначала синхронизируйте' }); return }
             const remote = eff.repoUrl, authEnv = gitAuthEnv(eff)
             try { await gitExec(eff.gitBinary, ['fetch', remote, eff.branch], repoDir, authEnv) } catch (e) {
-              sendJson(res, 400, { error: 'fetch 失败：' + String(e && e.message || e) }); return
+              sendJson(res, 400, { error: 'fetch не удался: ' + String(e && e.message || e) }); return
             }
             // 收集已合并 PR 的 head 分支（翻页直到取完，上限 20 页 × 100）
             const mergedHeads = new Set()
@@ -3158,7 +3158,7 @@ module.exports = {
             const body = await readJsonBody(req)
             await stateLoaded
             const eff = syncSettings()
-            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: '未配置仓库或令牌' }); return }
+            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: 'Не заданы репозиторий или токен' }); return }
             let name = sanitizeSnapshotName(body.name)
             if (!name) name = `manual-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`
             const dup = await fsP.access(join(syncDir, 'snapshots', name)).then(() => true).catch(() => false)
@@ -3169,9 +3169,9 @@ module.exports = {
             if (body.cloud === true) {
               const protos = resolveBackupProtocols(eff)
               const gitOn = gitProtocolOn(eff)
-              if (!gitOn && protos.length === 0) { sendJson(res, 400, { error: '没有已启用的云端协议：请先配置 Git 仓库、WebDAV 或本地文件夹' }); return }
+              if (!gitOn && protos.length === 0) { sendJson(res, 400, { error: 'Нет включённых облачных протоколов: сначала настройте Git-репозиторий, WebDAV или локальную папку' }); return }
               const release = await acquireLock(lockFile)
-              if (release === null) { sendJson(res, 400, { error: '另一个同步进程正在运行，稍后再试' }); return }
+              if (release === null) { sendJson(res, 400, { error: 'Уже работает другой процесс синхронизации, попробуйте позже' }); return }
               try {
                 // git：沿用 分支→PR→合并 的云上存档路径 backup/<id>/snapshots/<名字>/
                 if (gitOn) {
@@ -3219,15 +3219,15 @@ module.exports = {
             const body = await readJsonBody(req)
             await stateLoaded
             const eff = syncSettings()
-            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: '未配置仓库或令牌' }); return }
+            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: 'Не заданы репозиторий или токен' }); return }
             const name = sanitizeSnapshotName(body.name)
-            if (!name) { sendJson(res, 400, { error: '缺少快照名' }); return }
+            if (!name) { sendJson(res, 400, { error: 'Не задано имя снимка' }); return }
             let srcDir = join(syncDir, 'snapshots', name)
             const localExists = await fsP.access(srcDir).then(() => true).catch(() => false)
             if (!localExists) {
-              if (!(state.cloudSnapshots || []).includes(name)) { sendJson(res, 404, { error: `本地与云端都没有快照 ${name}` }); return }
+              if (!(state.cloudSnapshots || []).includes(name)) { sendJson(res, 404, { error: `Снимка ${name} нет ни локально, ни в облаке` }); return }
               const release = await acquireLock(lockFile)
-              if (release === null) { sendJson(res, 400, { error: '另一个同步进程正在运行，稍后再试' }); return }
+              if (release === null) { sendJson(res, 400, { error: 'Уже работает другой процесс синхронизации, попробуйте позже' }); return }
               let fetched = false
               const fetchErrors = []
               try {
@@ -3253,7 +3253,7 @@ module.exports = {
                     } catch (e) { fetchErrors.push(`${proto.kind}: ${String(e && e.message || e)}`) }
                   }
                 }
-                if (!fetched) { sendJson(res, 400, { error: `云端协议中都没有快照 ${name}（${fetchErrors.join('；') || '无已启用协议'}）` }); return }
+                if (!fetched) { sendJson(res, 400, { error: `Ни в одном облачном протоколе нет снимка ${name} (${fetchErrors.join('; ') || 'нет включённых протоколов'})` }); return }
                 if (!(state.cloudSnapshots || []).includes(name)) { state.cloudSnapshots.push(name); await saveState() }
               } finally { release() }
             }
@@ -3287,8 +3287,8 @@ module.exports = {
           if (req.method === 'GET' && apiPath.endsWith('/dsh-sync/api/remote/browse')) {
             await stateLoaded
             const eff = syncSettings()
-            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: '未配置仓库或令牌' }); return }
-            if (!(await gitAvailable(eff.gitBinary))) { sendJson(res, 400, { error: 'PATH 上找不到 git' }); return }
+            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: 'Не заданы репозиторий или токен' }); return }
+            if (!(await gitAvailable(eff.gitBinary))) { sendJson(res, 400, { error: 'git не найден в PATH' }); return }
             try {
               const result = await browseRemote(eff.gitBinary, eff, { repoDir, state })
               sendJson(res, 200, result)
@@ -3300,7 +3300,7 @@ module.exports = {
           if (req.method === 'GET' && apiPath.endsWith('/dsh-sync/api/remote/tree')) {
             await stateLoaded
             const eff = syncSettings()
-            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: '未配置仓库或令牌' }); return }
+            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: 'Не заданы репозиторий или токен' }); return }
             try {
               const result = await browseRemoteTree(eff.gitBinary, eff, { repoDir }, query.get('path') || '')
               sendJson(res, 200, result)
@@ -3315,14 +3315,14 @@ module.exports = {
             const body = await readJsonBody(req)
             await stateLoaded
             const eff = syncSettings()
-            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: '未配置仓库或令牌' }); return }
+            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: 'Не заданы репозиторий или токен' }); return }
             const hasShadow = await fsP.access(join(repoDir, '.git')).then(() => true).catch(() => false)
-            if (!hasShadow) { sendJson(res, 400, { error: '影子仓库未初始化，先同步一次' }); return }
+            if (!hasShadow) { sendJson(res, 400, { error: 'Теневой репозиторий не инициализирован — сначала синхронизируйте' }); return }
             await fetchBrowseRef(eff.gitBinary, eff, repoDir).catch(() => {})
             const planResult = await planRemotePull(eff.gitBinary, eff, { repoDir, state, roots: defaultRoots() }, body.paths || [])
             if (!body.apply) { sendJson(res, 200, planResult); return }
             const release = await acquireLock(lockFile)
-            if (release === null) { sendJson(res, 400, { error: '另一个同步进程正在运行，稍后再试' }); return }
+            if (release === null) { sendJson(res, 400, { error: 'Уже работает другой процесс синхронизации, попробуйте позже' }); return }
             let safetyName
             try {
               safetyName = `pre-remote-pull-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}`
@@ -3343,14 +3343,14 @@ module.exports = {
             const body = await readJsonBody(req)
             await stateLoaded
             const eff = syncSettings()
-            if (eff.conflictMode !== 'ai') { sendJson(res, 403, { error: 'conflictMode 为 manual，AI 远端对齐已关闭（设置页改为「ai」后可用）' }); return }
-            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: '未配置仓库或令牌' }); return }
+            if (eff.conflictMode !== 'ai') { sendJson(res, 403, { error: 'conflictMode = manual, удалённое ИИ-выравнивание выключено (включится, если поставить «ai» на странице настроек)' }); return }
+            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: 'Не заданы репозиторий или токен' }); return }
             const hasShadow = await fsP.access(join(repoDir, '.git')).then(() => true).catch(() => false)
-            if (!hasShadow) { sendJson(res, 400, { error: '影子仓库未初始化，先同步一次' }); return }
+            if (!hasShadow) { sendJson(res, 400, { error: 'Теневой репозиторий не инициализирован — сначала синхронизируйте' }); return }
             await fetchBrowseRef(eff.gitBinary, eff, repoDir).catch(() => {})
             const planResult = await planRemotePull(eff.gitBinary, eff, { repoDir, state, roots: defaultRoots() }, body.paths || [])
             const targets = planResult.plan.filter(p => p.warn && p.action === 'apply' && p.livePath)
-            if (targets.length === 0) { sendJson(res, 400, { error: '选中的文件中没有需要 AI 对齐的项（跨机 settings/plugins）' }); return }
+            if (targets.length === 0) { sendJson(res, 400, { error: 'Среди выбранных файлов нет того, что нужно выравнивать ИИ (межмашинные settings/plugins)' }); return }
             const { job } = await startRemoteAlignJob(eff, planResult.plan)
             sendJson(res, 202, {
               jobId: job.id, status: job.status,
@@ -3373,12 +3373,12 @@ module.exports = {
           if (req.method === 'GET' && apiPath.endsWith('/dsh-sync/api/remote/preview')) {
             await stateLoaded
             const eff = syncSettings()
-            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: '未配置仓库或令牌' }); return }
+            if (!eff.repoUrl || !eff.token) { sendJson(res, 400, { error: 'Не заданы репозиторий или токен' }); return }
             const path = query.get('path') || ''
-            if (!path) { sendJson(res, 400, { error: '缺少 path 参数' }); return }
+            if (!path) { sendJson(res, 400, { error: 'Не задан параметр path' }); return }
             let refOk = true
             try { await gitExec(eff.gitBinary, ['rev-parse', '--verify', BROWSE_REF], repoDir) } catch { refOk = false }
-            if (!refOk) { sendJson(res, 400, { error: '浏览 ref 不存在，先刷新远端' }); return }
+            if (!refOk) { sendJson(res, 400, { error: 'Указанный ref не существует — сначала обновите удалённую сторону' }); return }
             try {
               const buf = await gitShowBuf(eff.gitBinary, `${BROWSE_REF}:${path}`, repoDir)
               // 简单二进制检测：含 null byte → 二进制

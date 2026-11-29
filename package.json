@@ -1,7 +1,7 @@
 {
   "name": "@weibaohui/dsh-sync",
-  "version": "0.4.14",
-  "description": "Fork of @weibaohui/dsh-sync 0.4.11: GitHub PR support (create/merge via api.github.com), PAT kept out of the synced cordis.patch.yml, and bidirectional plugin-manifest sync (dependency-level package.json merge with machine-local specs kept local).",
+  "version": "0.4.15",
+  "description": "Fork of @weibaohui/dsh-sync 0.4.11: GitHub PR support (create/merge via api.github.com), PAT kept out of the synced cordis.patch.yml, bidirectional plugin-manifest sync (dependency-level package.json merge with machine-local specs kept local), Russian UI and logs, and Russian agent prompts.",
   "license": "MIT",
   "keywords": [
     "dsh",
